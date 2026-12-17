@@ -1,0 +1,109 @@
+<!doctype html><meta charset="utf-8"><title>Gecko Crawlers</title>
+<body style="margin:0;background:#000;color:#fff;font:16px sans-serif">
+<div id="msg" style="position:fixed;top:10px;left:10px">Loading…</div>
+<div style="position:fixed;top:50px;left:10px"><button id="survive">Survive</button> <button id="hunt">Be the monster</button></div>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {clone} from 'three/addons/utils/SkeletonUtils.js';
+import {VRButton} from 'three/addons/webxr/VRButton.js';
+const V=THREE.Vector3, msg=document.getElementById('msg');
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth,innerHeight);renderer.xr.enabled=true;document.body.append(renderer.domElement);
+const scene=new THREE.Scene();scene.background=new THREE.Color(0x020304);scene.fog=new THREE.Fog(0x020304,3,18);
+scene.add(new THREE.HemisphereLight(0x8899bb,0x221100,.7));
+const rig=new THREE.Group(),cam=new THREE.PerspectiveCamera(75,innerWidth/innerHeight,.05,100);
+rig.add(cam);scene.add(rig);cam.position.y=1.2;
+const load=n=>new GLTFLoader().loadAsync(n+'.glb');
+const [lab,hand,torch,bat,door,locker]=await Promise.all(['map_lab','hand','flashlight','battery','door','locker'].map(load));
+const maps=[lab,await load('map_swamp'),await load('map_cave')];let level=0,boxes=[],extras=[];
+function prop(src,x,y,z,solid){const o=src.scene.clone();o.position.set(x,y,z);scene.add(o);o.updateMatrixWorld(true);if(solid)boxes.push(new THREE.Box3().setFromObject(o));return o;}
+let exit,batteries=[];const spots=[[-9,-9],[9,-9],[-13,8],[13,2],[0,-12]];
+// nudge a point sideways until it is not inside any scenery
+function free(x,z){for(let i=0;i<60;i++){const p=new V(x+Math.cos(i)*i*.1,.6,z+Math.sin(i)*i*.1);
+  if(!boxes.some(b=>b.clone().expandByScalar(.5).containsPoint(p)))return p;}return new V(x,.6,z);}
+function loadLevel(){maps.forEach(m=>scene.remove(m.scene));extras.forEach(o=>scene.remove(o));extras=[];
+  const m=maps[level].scene;scene.add(m);m.updateMatrixWorld(true);boxes=m.children.map(o=>new THREE.Box3().setFromObject(o));
+  if(level===0)for(const z of [-8,-2,6,10])extras.push(prop(locker,-17,0,z,true));
+  exit=prop(door,0,0,level===0?-17.5:-15);extras.push(exit);}
+const hands=[0,1].map(i=>{const c=renderer.xr.getController(i);rig.add(c);const h=hand.scene.clone();h.rotation.y=Math.PI;c.add(h);
+  const s={c,anchor:null};c.addEventListener('connected',e=>{if(e.data.handedness==='right'){const t=torch.scene.clone();t.rotation.y=Math.PI;t.position.y=.03;
+  const L=new THREE.SpotLight(0xfff2cc,40,16,.45,.5);L.target.position.set(0,0,-3);c.add(t,L,L.target);}});return s;});
+const roster=['monster_tall_one','monster_bloater','monster_maw','gecko_skinwalker','gecko_horror_corpse_unique','gecko_horror_shadow_unique','gecko_horror_bloody_unique',
+  ...['crawler','long_arm','giant','runt','periscope','drowned','ember','frostbite','husk','nightmare'].map(n=>'monster_'+n)];
+const cache={};let monsters=[],bag=[],loading=0;
+async function getMonster(n){if(!cache[n]){const g=await load(n),o=g.scene;o.traverse(k=>k.frustumCulled=false);
+  const mix=new THREE.AnimationMixer(o),a={};g.animations.forEach(c=>a[c.name]=mix.clipAction(c));cache[n]={o,mix,a,skin:!!a.transform};if(a.transform)cache.clips=g.animations;}return cache[n];}
+// three per level, going through the whole list before any repeats
+async function spawnMonsters(){const ticket=++loading;monsters.forEach(m=>scene.remove(m.o));monsters=[];
+  const names=[];while(names.length<3){if(!bag.length)bag=[...roster].sort(()=>Math.random()-.5);const n=bag.pop();if(!names.includes(n))names.push(n);}
+  const got=await Promise.all(names.map(getMonster));if(ticket!==loading)return;
+  const homes=[[11,-11],[-11,11],[-11,-11]];
+  monsters=got.map((m,i)=>{const [x,z]=homes[i];m.o.position.set(x,0,z);m.o.scale.setScalar(1.6);scene.add(m.o);m.mix.stopAllAction();
+    m.cur=null;m.morph=0;m.speed=1.9+Math.random()*.6;play(m,m.skin?'normal_idle':'idle');return m;});grace=6;}
+function play(m,n){if(m.cur===n)return;m.a[m.cur]?.fadeOut(.2);const x=m.a[n];x.reset();x.setLoop(n==='transform'||n.startsWith('kill')?THREE.LoopOnce:THREE.LoopRepeat);x.clampWhenFinished=true;x.fadeIn(.2).play();m.cur=n;}
+const fade=new THREE.Mesh(new THREE.SphereGeometry(.3),new THREE.MeshBasicMaterial({color:0x300000,side:THREE.BackSide,transparent:true,opacity:0,depthTest:false,fog:false}));
+fade.renderOrder=9;cam.add(fade);
+let vel=new V(),dead=0,won=0,grace=8;
+let hunting=false,prey=[],timer=0;
+const claws=hands.map(h=>{const g=new THREE.Group(),mat=new THREE.MeshStandardMaterial({color:0x8a0000});
+  for(const x of [-.048,-.016,.016,.048]){const c=new THREE.Mesh(new THREE.ConeGeometry(.016,.14,6),mat);c.rotation.x=-Math.PI/2;c.position.set(x,-.02,-.23);g.add(c);}
+  g.visible=false;h.c.add(g);return g;});
+const cv=document.createElement('canvas');cv.width=512;cv.height=96;const tex=new THREE.CanvasTexture(cv);
+const hud=new THREE.Sprite(new THREE.SpriteMaterial({map:tex,depthTest:false,fog:false}));hud.scale.set(.5,.094,1);hud.position.set(0,.25,-1);hud.visible=false;cam.add(hud);
+let shown='';function write(t){if(t===shown)return;shown=t;const x=cv.getContext('2d');x.clearRect(0,0,512,96);x.fillStyle='#f33';x.font='bold 48px sans-serif';x.textAlign='center';x.fillText(t,256,64);tex.needsUpdate=true;}
+async function spawnPrey(){const ticket=++loading;monsters.forEach(m=>scene.remove(m.o));monsters=[];prey.forEach(p=>scene.remove(p.o));prey=[];
+  const src=await getMonster('gecko_skinwalker');if(ticket!==loading)return;scene.remove(src.o);
+  prey=[[-9,-9],[9,-9],[-11,6],[11,4],[0,-11]].map(([x,z])=>{const o=clone(src.o);o.scale.setScalar(1.1);o.position.copy(free(x,z)).setY(0);scene.add(o);
+    const mix=new THREE.AnimationMixer(o);mix.clipAction(THREE.AnimationClip.findByName(cache.clips,'normal_walk')).play();return {o,mix,turn:Math.random()*6};});}
+function hunt(dt){timer-=dt;const head=cam.getWorldPosition(new V()),grab=hands.map(h=>h.c.getWorldPosition(new V()));
+  prey=prey.filter(p=>{const q=p.o.position,d=Math.hypot(q.x-head.x,q.z-head.z);p.mix.update(dt*(d<6?2.5:1));p.turn+=(Math.random()-.5)*dt*4;
+    let a=d<6?Math.atan2(q.x-head.x,q.z-head.z)+Math.sin(p.turn)*.7:p.turn;if(Math.hypot(q.x,q.z)>14)a=Math.atan2(-q.x,-q.z);
+    const sp=(d<6?1.8:.6)*dt,next=new V(q.x+Math.sin(a)*sp,.5,q.z+Math.cos(a)*sp);if(push(next,.3))p.turn+=2;q.set(next.x,0,next.z);p.o.rotation.y=a;
+    const got=d<.6||grab.some(g=>g.distanceTo(new V(q.x,.3,q.z))<.6);if(got)scene.remove(p.o);return !got;});
+  write(prey.length+' left   '+Math.ceil(timer)+'s');
+  if(!prey.length)won=.01;else if(timer<0)dead=.01;}
+function setMode(h){hunting=h;reset();msg.textContent=h?'Monster mode: catch all 5 geckos in 2 minutes. Tap Enter VR.':'Survive: grab 5 batteries, then reach the red door. Tap Enter VR.';}
+document.getElementById('survive').onclick=()=>setMode(false);document.getElementById('hunt').onclick=()=>setMode(true);
+function reset(){loadLevel();const start=free(4,level===2?12:15);rig.position.set(start.x,0,start.z);vel.set(0,0,0);dead=0;won=0;grace=8;fade.material.opacity=0;
+  hands.forEach(h=>h.anchor=null);claws.forEach(c=>c.visible=hunting);hud.visible=hunting;timer=120;write('Hunt!');
+  if(hunting){batteries.forEach(b=>scene.remove(b));batteries=[];exit.visible=false;spawnPrey();}
+  else{prey.forEach(p=>scene.remove(p.o));prey=[];spawnMonsters();}
+  batteries.forEach(b=>scene.remove(b));batteries=spots.map(([x,z])=>{const p=free(x,z);return prop(bat,p.x,.3,p.z);});}
+// push a sphere out of every box it touches
+function push(p,r){let hit=false;for(const b of boxes){const e=b.clone().expandByScalar(r);if(!e.containsPoint(p))continue;hit=true;
+  let best=1e9,ax,val;for(const k of 'xyz')for(const f of [e.min[k],e.max[k]]){const d=Math.abs(p[k]-f);if(d<best){best=d;ax=k;val=f;}}p[ax]=val;}return hit;}
+function move(dt){
+  const head=cam.getWorldPosition(new V()),corr=new V();let n=0;
+  for(const h of hands){const raw=h.c.getWorldPosition(new V()),out=raw.clone(),hit=push(out,.09);
+    if(h.anchor&&raw.distanceTo(h.anchor)<.6&&(hit||raw.distanceTo(h.anchor)<.03)){corr.add(h.anchor.clone().sub(raw));n++;}
+    else if(hit){h.anchor=out;corr.add(out.clone().sub(raw));n++;}else h.anchor=null;}
+  if(n){corr.divideScalar(n);rig.position.add(corr);vel.copy(corr).divideScalar(dt).clampLength(0,6);}
+  else{vel.y-=9.8*dt;rig.position.addScaledVector(vel,dt);}
+  for(const drop of [0,.55]){const p=head.clone().add(n?corr:vel.clone().multiplyScalar(dt));p.y-=drop;const q=p.clone();
+    if(push(q,.18)){const d=q.sub(p);rig.position.add(d);if(d.y>0&&!n){vel.y=0;vel.x*=.85;vel.z*=.85;}}}
+}
+const clock=new THREE.Clock();
+renderer.setAnimationLoop(()=>{const dt=Math.min(clock.getDelta(),.05);monsters.forEach(m=>m.mix.update(dt));
+  if(renderer.xr.isPresenting){
+    if(dead){dead+=dt;fade.material.opacity=Math.min(1,Math.max(0,dead-1));if(dead>4)reset();}
+    else if(won){won+=dt;fade.material.color.set(0x88ffaa);fade.material.opacity=Math.min(1,won/2);if(won>4){fade.material.color.set(0x300000);level=(level+1)%3;reset();}}
+    else if(hunting){if(prey.length){move(dt);hunt(dt);}}
+    else if(monsters.length){move(dt);grace-=dt;const head=cam.getWorldPosition(new V());
+      batteries=batteries.filter(b=>{b.rotation.y+=dt*2;const got=hands.some(h=>h.c.getWorldPosition(new V()).distanceTo(b.position)<.4);if(got)scene.remove(b);return !got;});
+      if(!batteries.length&&Math.hypot(head.x-exit.position.x,head.z-exit.position.z)<1.8)won=.01;
+      for(const m of monsters){const dx=head.x-m.o.position.x,dz=head.z-m.o.position.z,d=Math.hypot(dx,dz);
+        m.o.rotation.y=Math.atan2(dx,dz);
+        if(grace>0)continue;
+        if(m.skin){ // looks normal until you get close
+          if(!m.morph&&d<6){m.morph=.01;play(m,'transform');}
+          if(!m.morph){play(m,'normal_walk');m.o.position.x+=dx/d*.6*dt;m.o.position.z+=dz/d*.6*dt;continue;}
+          if(m.morph<2.4){m.morph+=dt;continue;}}
+        if(d<1.3){dead=.01;play(m,m.skin?'chainsaw_attack':m.a.kill_2&&Math.random()<.5?'kill_2':'kill');break;}
+        const run=d<7;play(m,m.skin?'monster_walk':run?'run':'walk');const s=m.speed*(run?1:.45)*dt;m.o.position.x+=dx/d*s;m.o.position.z+=dz/d*s;}}
+  }
+  renderer.render(scene,cam);});
+reset();document.body.append(VRButton.createButton(renderer));
+msg.textContent='Tap Enter VR. Push off the floor with your hands, grab 5 green batteries, then reach the red door.';
+</script>
